@@ -1,35 +1,122 @@
-from aiogram import Bot, Dispatcher, types
-from aiogram.utils import executor
 import os
-import requests
+import yt_dlp
+from telegram import Update
+from telegram.ext import (
+    ApplicationBuilder, CommandHandler, MessageHandler, ContextTypes, filters
+)
 
-TOKEN = os.getenv("BOT_TOKEN")
-if not TOKEN:
-    raise RuntimeError("BOT_TOKEN environment variable is not set")
+# === TOKEN va ADMIN ID ===
+TOKEN = os.environ.get("8239022435:AAFVd9YYT9DcwdbKVlvF70VJ-nDjbLqGHfY")
+ADMIN_ID = int(os.environ.get("5925757661", "0"))
 
-bot = Bot(token=TOKEN)
-dp = Dispatcher(bot)
+# === Oddiy ma'lumotlar uchun xotira ===
+USERS = set()
+DOWNLOAD_COUNT = 0
 
-@dp.message_handler(commands=['start'])
-async def start(message: types.Message):
-    await message.reply("Salom! Bot ishlayapti. Videoni yuklab olish uchun Instagram yoki boshqa ijtimoiy tarmoqlardan link yuboring (faqat o'zingizga tegishli kontent).")
+# === START komandasi ===
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    global USERS
+    user = update.effective_user
+    USERS.add(user.id)
+    await update.message.reply_text(
+        "👋 Salom!\nMenga YouTube, Instagram, TikTok, Facebook yoki Snapchat link yuboring — men videoni sizga yuklab beraman 🎬"
+    )
 
-@dp.message_handler()
-async def handle_link(message: types.Message):
-    url = message.text.strip()
-    # Bu yerda API qo'shasiz: masalan, YOUR_DOWNLOAD_API_ENDPOINT ga POST yoki GET so'rov yuborasiz
-    # E'tibor: qonuniy kontent bilan ishlang va mualliflik huquqini hurmat qiling.
-    if "instagram.com" in url or "tiktok.com" in url or "youtube.com" in url:
-        await message.reply("Link qabul qilindi. Videoni yuklab olish uchun API bilan ishlayman (placeholder).")
-        # Misol uchun (bu faqat namuna, real API token va endpoint kerak bo'ladi):
-        # api_resp = requests.get("https://example.com/api/download", params={"url": url})
-        # if api_resp.status_code == 200:
-        #     file_url = api_resp.json().get("file_url")
-        #     await bot.send_video(message.chat.id, file_url)
-        # else:
-        #     await message.reply("Videoni olishda xatolik bo'ldi.")
-    else:
-        await message.reply("Iltimos, to'g'ri ijtimoiy tarmoq linkini yuboring (instagram/tiktok/youtube).")
+# === VIDEO YUKLAB OLISH FUNKSIYASI ===
+async def download_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    global DOWNLOAD_COUNT
+    url = update.message.text.strip()
 
-if __name__ == '__main__':
-    executor.start_polling(dp, skip_updates=True)
+    # Tekshirish — bu haqiqiy video linkmi
+    supported = ["youtube.com", "youtu.be", "instagram.com", "tiktok.com", "facebook.com", "fb.watch", "snapchat.com"]
+    if not any(s in url for s in supported):
+        await update.message.reply_text("⚠️ Faqat YouTube, Instagram, TikTok, Facebook yoki Snapchat link yuboring.")
+        return
+
+    await update.message.reply_text("⏳ Yuklab olayapman, biroz kuting...")
+
+    try:
+        # Video yuklab olish sozlamalari
+        ydl_opts = {
+            'outtmpl': 'video.%(ext)s',
+            'format': 'mp4',
+            'quiet': True,
+        }
+
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(url, download=True)
+            filename = ydl.prepare_filename(info)
+
+        # Telegramga yuborish
+        title = info.get('title', 'Video')
+        await update.message.reply_video(video=open(filename, 'rb'), caption=f"{title}")
+        os.remove(filename)
+
+        DOWNLOAD_COUNT += 1
+
+    except Exception as e:
+        await update.message.reply_text(f"❌ Yuklab olishda xatolik:\n{e}")
+
+# === ADMIN PANEL ===
+async def admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+
+    if user_id != ADMIN_ID:
+        await update.message.reply_text("🚫 Siz admin emassiz!")
+        return
+
+    text = (
+        "🛠 <b>Admin panel</b>\n\n"
+        f"👥 Foydalanuvchilar: <b>{len(USERS)}</b>\n"
+        f"⬇️ Yuklab olingan videolar: <b>{DOWNLOAD_COUNT}</b>\n\n"
+        "/broadcast — barcha foydalanuvchilarga xabar yuborish\n"
+        "/stop — botni to‘xtatish"
+    )
+
+    await update.message.reply_text(text, parse_mode="HTML")
+
+# === BROADCAST ===
+async def broadcast(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    if user_id != ADMIN_ID:
+        await update.message.reply_text("🚫 Siz admin emassiz!")
+        return
+
+    if not context.args:
+        await update.message.reply_text("Xabarni kiriting: /broadcast XABAR")
+        return
+
+    message = " ".join(context.args)
+    success = 0
+
+    for uid in USERS:
+        try:
+            await context.bot.send_message(uid, message)
+            success += 1
+        except:
+            pass
+
+    await update.message.reply_text(f"✅ {success} ta foydalanuvchiga yuborildi.")
+
+# === STOP ===
+async def stop(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    if user_id != ADMIN_ID:
+        await update.message.reply_text("🚫 Siz admin emassiz!")
+        return
+
+    await update.message.reply_text("🛑 Bot to‘xtatildi.")
+    os._exit(0)
+
+# === BOTNI ISHGA TUSHIRISH ===
+if __name__ == "__main__":
+    app = ApplicationBuilder().token(TOKEN).build()
+
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("admin", admin))
+    app.add_handler(CommandHandler("broadcast", broadcast))
+    app.add_handler(CommandHandler("stop", stop))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, download_video))
+
+    print("✅ Bot ishga tushdi — universal yuklovchi + admin panel")
+    app.run_polling()
